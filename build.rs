@@ -1,5 +1,6 @@
 use std::env;
 use std::error::Error;
+use std::fs;
 use std::path::PathBuf;
 
 const MINRX_PATH: &str = "vendor/minrx";
@@ -35,7 +36,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     build.compile("minrx");
 
     if is_wasi {
-        link_wasi_setjmp();
+        link_wasi_setjmp()?;
     }
 
     Ok(())
@@ -46,7 +47,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 /// The sysroot is taken from `WASI_SYSROOT`, falling back to
 /// `$WASI_SDK_PATH/share/wasi-sysroot`; `cc` itself already uses
 /// `$WASI_SDK_PATH/bin/<target>-clang` as the compiler when it is set.
-fn link_wasi_setjmp() {
+fn link_wasi_setjmp() -> Result<(), Box<dyn Error>> {
     let sysroot = env::var_os("WASI_SYSROOT").map(PathBuf::from).or_else(|| {
         env::var_os("WASI_SDK_PATH").map(|p| PathBuf::from(p).join("share/wasi-sysroot"))
     });
@@ -57,9 +58,14 @@ fn link_wasi_setjmp() {
             // wasi-sdk keeps per-target libraries in `lib/<triple>`; older
             // releases only had `wasm32-wasi`.
             for triple in [target.as_str(), "wasm32-wasip1", "wasm32-wasi"] {
-                let dir = sysroot.join("lib").join(triple);
-                if dir.join("libsetjmp.a").is_file() {
-                    println!("cargo:rustc-link-search=native={}", dir.display());
+                let lib = sysroot.join("lib").join(triple).join("libsetjmp.a");
+                if lib.is_file() {
+                    // Its directory also has a libc.a, which would replace the one
+                    // Rust ships and hang with Rust's startup code.
+                    let out_dir = PathBuf::from(env::var("OUT_DIR")?);
+                    // Not `fs::copy`: it keeps a read-only mode, so a rerun would fail.
+                    fs::write(out_dir.join("libsetjmp.a"), fs::read(lib)?)?;
+                    println!("cargo:rustc-link-search=native={}", out_dir.display());
                     break;
                 }
             }
@@ -72,4 +78,6 @@ fn link_wasi_setjmp() {
     }
 
     println!("cargo:rustc-link-lib=static=setjmp");
+
+    Ok(())
 }
